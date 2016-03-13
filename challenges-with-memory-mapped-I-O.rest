@@ -71,3 +71,9 @@ challenges with memory mapped I/O
     complexity) for the simple case of storing the whole torrent storage as a single
     blob in RAM. It would also be nice if the case of storing the whole torrent storage
     as a single mmapped file blob would also circumvent all unnecessary complexity.
+
+I cannot see an obvious simplification of the current interface to the disk I/O threads.
+If the first pass would not attempt to introduce zero-copy from sockets to page cache,
+the interface would probably stay similar. If zero-copy was to be attempted, the disk
+buffer allocation API would need to know what the final destination is for the block
+(i.e. piece and block index).
