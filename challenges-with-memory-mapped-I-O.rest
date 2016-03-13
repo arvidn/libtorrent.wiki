@@ -1,0 +1,73 @@
+challenges with memory mapped I/O
+---------------------------------
+
+1. To support sparse files, the thread that causes *new* pages to be allocated
+   in the file must be prepared to handle SIGBUS/SIGSEGV to report no-space
+   error.
+
+2. In order to not block the network thread, pages to be read from disk should
+   be faulted in separate threads, disk threads.
+
+3. In order to provide flow-control/back-pressure from disks being slower than
+   the network, the application/user level must sync. with blocks being flushed
+   to disk with msync. To not block the network thread, this must be done in disk
+   threads. The flushing logic should probably be preserved, optimizing for the
+   bittorrent case of trying to keep blocks that have not been visited by the
+   sha-1 hash yet in memory. Presumably mapped blocks that have not been msynced
+   yet should still account against the cache_size setting and the peer that wrote
+   the block, just like today. The back-pressure on peers right now allows peers
+   to request allocating a disk block, if the cache is full, the allocation is
+   still served, but a flag is set to indicate to the peer that it should not
+   allocate any more blocks until it has been notified of the cache having caught
+   up flushing dirty blocks.
+
+4. In order to support end-game-mode, multiple sockets must be able to receive
+   data for the same block. Whichever completes first should be the one ending
+   ending up writing. This could be done either by sockets always receiving into
+   their own receive buffers and memcopying into the disk buffer (this is the
+   default behavior right now, in the future however, it might be interesting
+   to take advantage of zero-copy by reading directly into the page cache).
+   As the step however, the contiguous receive buffer setting should probably
+   just be disabled, to require the copy.
+
+5. currently when receiving from an encrypted connection, the in-place decryption
+   happens in the disk buffer (iirc). This would have to be done in the receive
+   buffer instead.
+
+6. When sending data over an encrypted bittorrent connection, our send buffer
+   must be mutable to allow for in-place encryption. Currently the disk I/O read
+   job can specify whether the peer wants to get an immutable reference into the
+   disk cache or its own copy of the disk block. Encrypted connections use the
+   latter to allow for in-place encryption. This property would likely have to be
+   preserved.
+
+7. Currently read operations can hit the cache without ever queuing up a job on
+   the disk job queue. This is important to not block cache hit reads while all
+   disk threads are busy. To preserve this property, the network thread would
+   likely have to call mincore() for every read job.
+
+8. The mapping of bittorrent pieces to bytes on disk in files does not allow for
+   the abstraction that every write or read job maps to a contiguous memory mapped
+   page or buffer. Stitching together buffers read from multiple mmaps into a
+   single disk buffer would still need to happen, both in the network thread as
+   part of cache hits as well as the disk thread. Also
+   scattering a write buffer into multiple mapped buffers. This is a big one, as
+   it affects (7) as well. A cache hit may need to be determined by an arbitrary
+   number of calls to mincore().
+
+9. We would likely still need the concept of fence jobs to allow for renaming and
+   moving files around during up- and downloading to them.
+
+10. In order to support scatter write jobs (8), a peer must be able to request an
+    anonymous disk block. One that is not tied to a specific file-backed mapping.
+    This would be similar to the existing disk_buffer_pool object. The disk_io_thread
+    can then scatter this block into the underlying mappings and free the anonymous
+    block.
+
+11. the current storage_interface customization point for providing custom storage
+    for a torrent would likely need to be changed. It's currently shaped like the
+    preadv()/pwritev() interface. It would be nice if there was a customization point
+    that would allow optimal performance (read, circumventing a lot of unnecessary
+    complexity) for the simple case of storing the whole torrent storage as a single
+    blob in RAM. It would also be nice if the case of storing the whole torrent storage
+    as a single mmapped file blob would also circumvent all unnecessary complexity.
