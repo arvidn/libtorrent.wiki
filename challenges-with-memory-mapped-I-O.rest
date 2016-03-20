@@ -1,5 +1,15 @@
-challenges with memory mapped I/O
----------------------------------
+memory mapped I/O
+-----------------
+
+advantages
+..........
+
+1. the disk cache can be managed by the kernel and more efficient memory usage can be achieved. i.e. the kernel is free to evict pieces without synchronizing with libtorrent.
+
+2. there copies of memory could be avoided by passing page-cache memory addresses to socket read and write functions (this is difficult for several reasons, it is likely more expensive to issue more socket operations to tease apart bittorrent protocol from payload, it cannot be used for encrypted connections, as they are encrypted in-place).
+
+challenges
+..........
 
 1. To support sparse files, the thread that causes *new* pages to be allocated
    in the file must be prepared to handle SIGBUS/SIGSEGV to report no-space
