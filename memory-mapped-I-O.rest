@@ -1,6 +1,3 @@
-memory mapped I/O
------------------
-
 advantages
 ..........
 
