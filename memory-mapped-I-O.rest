@@ -1,86 +1,70 @@
-advantages
-..........
+goal
+----
 
-1. the disk cache can be managed by the kernel and more efficient memory usage can be achieved. i.e. the kernel is free to evict pieces without synchronizing with libtorrent.
+1. Significantly lower the memory pressure libtorrent inflicts on systems
 
-2. there copies of memory could be avoided by passing page-cache memory addresses to socket read and write functions (this is difficult for several reasons, it is likely more expensive to issue more socket operations to tease apart bittorrent protocol from payload, it cannot be used for encrypted connections, as they are encrypted in-place).
+2. Significantly improve efficiency of memory usage on a system running libtorrent (as in, using RAM more efficiently).
+
+3. hopefully simplify some of the disk I/O code
+
+1 and 2 are achieved by using memory mapped I/O and using the kernel's page cache as the cache. The kernel can evict pages and flush dirty pages at its leisure.
+
+non-goals
+---------
+
+* reduce amount of copying of memory (or implement *zero copy*, where page-cache memory is passed directly into a socket)
+
+features
+--------
+
+copy file data into anonymous memory
+....................................
+
+#. Linux tries harder to not evict anonymous pages than file-backed page cache pages. We don't want the kernel to evict anything unless we have written it to a file-backed dirty page, or read it from file-backed memory mapped page. Other memory is either in a socket send buffer to be sent (and will be accessed in the near future) or in a write queue to be copied to a file-backed page.
+
+#. It is believe that a significant portion of client connections are encrypted in some for, requiring buffers read from disk to be mutated (encrypted) before hung onto a socket send buffer.
+
+#. Since the disk cache will be stored in file-space (and not piece-space), buffer stitching will need to occur when reading. It would be complicated to make the disk interface return a (potentially very long) list of buffers to be hung onto the socket send queue.
+
+#. end-game-mode requires receiving the same block from multiple peers, this special case would also require receiving into separate buffers than the page cache.
+
+#. This means still maintaining a disk buffer pool allocator and a very similar (if not identical) ``disk_interface`` for peers and torrents to interact with the disk I/O subsystem.
+
+multi-index write job queue
+...........................
+
+In order to be able to serve blocks to other peers before we've written them to the page-cache, make the write job queue indexable by its (torrent, piece, block)-triple. Design the job queue with this in mind.
+
+storage customization point
+...........................
+
+The new storage customization point could be the ``disk_interface`` interface. This would still let systems not supporting memory mapped I/O easily implement lighter-weight I/O subsystems (android for instance). This would mean removing the ``storage_interface`` customization point.
+
+There should probably be a simple, single-threaded, implementation of ``disk_interface`` that can be used for small, embedded, primitive or old systems. Ideally entirely implemented with the standard C library.
+
+I/O threads
+...........
+
+#. Use a small number of threads dedicated for write jobs (probably no more than 2 or 3).
+
+#. write threads mmap() files and copy block buffers into file buffers (which is a *scatter* operation, based on the torrent file layout)
+
+#. The ``file_pool`` may need to be modified to also handle mapped views of files. And to adjust the file abstraction to be appropriate for mmap and MapViewOfFile. This probably means file descriptors and HANDLE.
+
+#. There should be a dynamically sized pool of reader threads. Whenever a read thread has been idle for a certain amount of time, the pool size is decremented. If all read threads are busy, and the number of threads is below a threshold, spawn a new one to handle the new job.
+
+#. read threads stitch together memory from multiple locations (files) into a single bittorrent block (in piece-space). This is a *gather* operation, the inverse of the write thread's scatter operation.
+
+#. Before attempting to post a read job to a thread, see if the write queue can satisfy the read.
+
+error handling
+..............
+
+The actual copy operations in the read and writer threads should handle signals. Specifically SIGBUS and SIGSEGV. These may be issued if the disk is full. On posix systems, this could probably be done by installing a signal handler _just_ for those threads (this is presumably hairy and may involve running pthread_sigmask() is all other threads). On windows we could use __try/__catch.
+
 
 challenges
-..........
+----------
 
-1. To support sparse files, the thread that causes *new* pages to be allocated
-   in the file must be prepared to handle SIGBUS/SIGSEGV to report no-space
-   error.
-
-2. In order to not block the network thread, pages to be read from disk should
-   be faulted in separate threads, disk threads.
-
-3. In order to provide flow-control/back-pressure from disks being slower than
-   the network, the application/user level must sync. with blocks being flushed
-   to disk with msync. To not block the network thread, this must be done in disk
-   threads. The flushing logic should probably be preserved, optimizing for the
-   bittorrent case of trying to keep blocks that have not been visited by the
-   sha-1 hash yet in memory. Presumably mapped blocks that have not been msynced
-   yet should still account against the cache_size setting and the peer that wrote
-   the block, just like today. The back-pressure on peers right now allows peers
-   to request allocating a disk block, if the cache is full, the allocation is
-   still served, but a flag is set to indicate to the peer that it should not
-   allocate any more blocks until it has been notified of the cache having caught
-   up flushing dirty blocks.
-
-4. In order to support end-game-mode, multiple sockets must be able to receive
-   data for the same block. Whichever completes first should be the one ending
-   ending up writing. This could be done either by sockets always receiving into
-   their own receive buffers and memcopying into the disk buffer (this is the
-   default behavior right now, in the future however, it might be interesting
-   to take advantage of zero-copy by reading directly into the page cache).
-   As the step however, the contiguous receive buffer setting should probably
-   just be disabled, to require the copy.
-
-5. currently when receiving from an encrypted connection, the in-place decryption
-   happens in the disk buffer (iirc). This would have to be done in the receive
-   buffer instead.
-
-6. When sending data over an encrypted bittorrent connection, our send buffer
-   must be mutable to allow for in-place encryption. Currently the disk I/O read
-   job can specify whether the peer wants to get an immutable reference into the
-   disk cache or its own copy of the disk block. Encrypted connections use the
-   latter to allow for in-place encryption. This property would likely have to be
-   preserved.
-
-7. Currently read operations can hit the cache without ever queuing up a job on
-   the disk job queue. This is important to not block cache hit reads while all
-   disk threads are busy. To preserve this property, the network thread would
-   likely have to call mincore() for every read job.
-
-8. The mapping of bittorrent pieces to bytes on disk in files does not allow for
-   the abstraction that every write or read job maps to a contiguous memory mapped
-   page or buffer. Stitching together buffers read from multiple mmaps into a
-   single disk buffer would still need to happen, both in the network thread as
-   part of cache hits as well as the disk thread. Also
-   scattering a write buffer into multiple mapped buffers. This is a big one, as
-   it affects (7) as well. A cache hit may need to be determined by an arbitrary
-   number of calls to mincore().
-
-9. We would likely still need the concept of fence jobs to allow for renaming and
+#. We would likely still need the concept of fence jobs to allow for renaming and
    moving files around during up- and downloading to them.
-
-10. In order to support scatter write jobs (8), a peer must be able to request an
-    anonymous disk block. One that is not tied to a specific file-backed mapping.
-    This would be similar to the existing disk_buffer_pool object. The disk_io_thread
-    can then scatter this block into the underlying mappings and free the anonymous
-    block.
-
-11. the current storage_interface customization point for providing custom storage
-    for a torrent would likely need to be changed. It's currently shaped like the
-    preadv()/pwritev() interface. It would be nice if there was a customization point
-    that would allow optimal performance (read, circumventing a lot of unnecessary
-    complexity) for the simple case of storing the whole torrent storage as a single
-    blob in RAM. It would also be nice if the case of storing the whole torrent storage
-    as a single mmapped file blob would also circumvent all unnecessary complexity.
-
-I cannot see an obvious simplification of the current interface to the disk I/O threads.
-If the first pass would not attempt to introduce zero-copy from sockets to page cache,
-the interface would probably stay similar. If zero-copy was to be attempted, the disk
-buffer allocation API would need to know what the final destination is for the block
-(i.e. piece and block index).
