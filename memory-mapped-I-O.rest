@@ -35,6 +35,8 @@ multi-index write job queue
 
 In order to be able to serve blocks to other peers before we've written them to the page-cache, make the write job queue indexable by its (torrent, piece, block)-triple. Design the job queue with this in mind.
 
+Write jobs must stay in the queue, or at least be indexable and available for cache hits while it's being copied into the page-cache as well. If this feature is not provided, guaranteeing ordering between a write and a subsequent read would be very difficult, given more than one disk thread.
+
 storage customization point
 ...........................
 
