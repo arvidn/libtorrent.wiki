@@ -22,7 +22,7 @@ copy file data into anonymous memory
 
 #. Linux tries harder to not evict anonymous pages than file-backed page cache pages. We don't want the kernel to evict anything unless we have written it to a file-backed dirty page, or read it from file-backed memory mapped page. Other memory is either in a socket send buffer to be sent (and will be accessed in the near future) or in a write queue to be copied to a file-backed page.
 
-#. It is believe that a significant portion of client connections are encrypted in some for, requiring buffers read from disk to be mutated (encrypted) before hung onto a socket send buffer.
+#. It is believed that a significant portion of client connections are encrypted in some form, requiring buffers read from disk to be mutated (encrypted) before hung onto a socket send buffer.
 
 #. Since the disk cache will be stored in file-space (and not piece-space), buffer stitching will need to occur when reading. It would be complicated to make the disk interface return a (potentially very long) list of buffers to be hung onto the socket send queue.
 
@@ -42,7 +42,7 @@ storage customization point
 
 The new storage customization point could be the ``disk_interface`` interface. This would still let systems not supporting memory mapped I/O easily implement lighter-weight I/O subsystems (android for instance). This would mean removing the ``storage_interface`` customization point.
 
-There should probably be a simple, single-threaded, implementation of ``disk_interface`` that can be used for small, embedded, primitive or old systems. Ideally entirely implemented with the standard C library.
+There should probably be a simple, single-threaded, implementation of ``disk_interface`` that can be used for embedded or old systems (lacking ``mmap()`` support or 64 bit virtual address space). Ideally entirely implemented with the standard C library.
 
 I/O threads
 ...........
@@ -68,5 +68,9 @@ The actual copy operations in the read and writer threads should handle signals.
 challenges
 ----------
 
-#. We would likely still need the concept of fence jobs to allow for renaming and
-   moving files around during up- and downloading to them.
+1. We would still need the concept of fence jobs to allow for jobs that cannot run concurrently with other any other access to a torrent's storage. For instance:
+  #. renaming files
+  #. moving files
+  #. generating resume data (``stat()``ing files)
+  #. releasing file handles and unmapping storage
+2. If ``disk_interface`` is the new customization point, how are torrents kept track of? The current ``storage_interface`` is instantiated once per torrent, letting the implementation track state like save-path, stat-cache, partfile instance, file priority (to decide whether to direct accesses to the partfile or not), and possibly some other settings. Perhaps the interface would have to be extended to explicitly be notified of when torrents are added and removed.
