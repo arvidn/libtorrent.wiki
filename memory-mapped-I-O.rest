@@ -62,8 +62,9 @@ I/O threads
 error handling
 ..............
 
-The actual copy operations in the read and writer threads should handle signals. Specifically SIGBUS and SIGSEGV. These may be issued if the disk is full. On posix systems, this could probably be done by installing a signal handler _just_ for those threads (this is presumably hairy and may involve running pthread_sigmask() is all other threads). On windows we could use ``__try``/``__catch``.
+The actual copy operations in the read and writer threads should handle signals. Specifically SIGBUS and SIGSEGV. These may be issued if the disk is full. On posix systems, this could probably be done by installing a signal handler _just_ for those threads (this is presumably hairy and may involve running pthread_sigmask() is all other threads). On windows we could use ``__try``/``__catch``. This appears to be working in try_signal_.
 
+.. _try_signal: https://github.com/arvidn/try_signal
 
 challenges
 ----------
